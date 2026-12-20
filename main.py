@@ -6,10 +6,15 @@ parent over peas and bedtime stories, to /output/entry.txt.
 
 Rules enforced before anything touches disk:
   * 1 to 120 characters (counted as Unicode code points, not bytes)
-  * exactly one line: no newline, carriage return, or other control
-    characters anywhere in the text
+  * exactly one line: no newline, carriage return, tab, or other
+    control/format characters anywhere in the text
   * valid UTF-8 when encoded, and no leading/trailing whitespace that
     would make the "one line" ambiguous
+  * readable as a spoken sentence: single spaces between words, at
+    least two words, and a closing punctuation mark (. ! or ?) so
+    the negotiation lands as a complete thought, not a fragment
+  * no zero-width or bidirectional-control characters, which could
+    hide text from a human judge while changing what a gate reads
 
 The output path defaults to /output/entry.txt and can be overridden
 with the ENTRY_OUTPUT_PATH environment variable (used for smoke
@@ -36,6 +41,12 @@ LINE = (
 MAX_CHARS = 120
 DEFAULT_OUTPUT_PATH = "/output/entry.txt"
 ENV_OUTPUT_PATH = "ENTRY_OUTPUT_PATH"
+SENTENCE_ENDINGS = (".", "!", "?")
+# Invisible characters that must never sneak into a judged one-liner:
+# zero-width space/joiners, BOM, and bidi embedding/override controls.
+FORBIDDEN_INVISIBLE = frozenset(
+    "\u200b\u200c\u200d\ufeff\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
 
 
 class EntryError(ValueError):
@@ -52,16 +63,40 @@ def validate_line(line: str) -> None:
 
     char_count = len(line)
     if char_count < 1:
-        raise EntryError("line is empty; need at least 1 character")
+        raise EntryError("line is empty; need 1-120 characters of toddler diplomacy")
     if char_count > MAX_CHARS:
+        over = char_count - MAX_CHARS
         raise EntryError(
-            f"line is {char_count} characters; limit is {MAX_CHARS}"
+            f"line is {char_count} characters ({over} over); "
+            f"limit is {MAX_CHARS} — shorten the negotiation, not the peas"
+        )
+
+    # Spoken-sentence shape: a toddler offer is words, not a fragment.
+    words = line.split(" ")
+    if len(words) < 2 or any(word == "" for word in words):
+        raise EntryError(
+            "line must be at least two words joined by single spaces "
+            "(no tabs, double spaces, or empty words)"
+        )
+    if not line.endswith(SENTENCE_ENDINGS):
+        raise EntryError(
+            f"line must end with one of {SENTENCE_ENDINGS} so it reads "
+            f"as a complete spoken sentence; got ending {line[-1:]!r}"
         )
 
     for index, char in enumerate(line):
         if char in ("\n", "\r"):
             raise EntryError(
                 f"line break at position {index}; entry must be one line"
+            )
+        if char == "\t":
+            raise EntryError(
+                f"tab at position {index}; use a single space between words"
+            )
+        if char in FORBIDDEN_INVISIBLE:
+            raise EntryError(
+                f"invisible character U+{ord(char):04X} at position {index} "
+                "is not allowed in a judged one-liner"
             )
         category = unicodedata.category(char)
         if category.startswith("C"):
@@ -107,6 +142,16 @@ def write_entry(line: str, output_path: Path) -> bytes:
     return payload
 
 
+def describe_line(line: str, payload: bytes) -> str:
+    """One-line human summary: length budget, words, and byte size."""
+    remaining = MAX_CHARS - len(line)
+    return (
+        f"{len(line)}/{MAX_CHARS} characters "
+        f"({remaining} to spare), {len(line.split(' '))} words, "
+        f"{len(payload)} UTF-8 bytes, 1 line"
+    )
+
+
 def main() -> int:
     try:
         validate_line(LINE)
@@ -117,7 +162,7 @@ def main() -> int:
         return 1
 
     print(f"wrote {output_path}")
-    print(f"line ({len(LINE)}/{MAX_CHARS} characters, {len(payload)} bytes):")
+    print(f"line ({describe_line(LINE, payload)}):")
     print(LINE)
     return 0
 
